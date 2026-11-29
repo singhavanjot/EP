@@ -1,7 +1,13 @@
 """Module 7: AirSense Interactive Streamlit Dashboard."""
 
+import sys
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Dict, List, Tuple
+
+_ROOT_DIR = str(Path(__file__).resolve().parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 import pandas as pd
 import plotly.express as px
