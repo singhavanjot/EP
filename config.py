@@ -75,7 +75,7 @@ API_CONFIG: Dict[str, Dict[str, str]] = {
         "env_var": "OPENAQ_API_KEY",
     },
     "openweather": {
-        "base_url": "https://history.openweathermap.org/data/2.5/history/city",
+        "base_url": "https://api.openweathermap.org/data/2.5/forecast",
         "air_pollution_url": "https://api.openweathermap.org/data/2.5/air_pollution/history",
         "env_var": "OPENWEATHER_API_KEY",
     },

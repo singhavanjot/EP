@@ -488,7 +488,7 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
 
 
 def fetch_weather_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
-    """Fetch historical weather data from OpenWeatherMap with synthetic fallback.
+    """Fetch historical weather data via Open-Meteo (free) with OWM free-tier and synthetic fallbacks.
 
     Args:
         city: Target city name.
@@ -502,53 +502,7 @@ def fetch_weather_data(city: str, start_date: str, end_date: str) -> pd.DataFram
     api_key = _get_secret(cfg["env_var"])
     city_info = CITIES.get(city)
 
-    if api_key and city_info:
-        start_ts = int(datetime.strptime(start_date, "%Y-%m-%d").timestamp())
-        end_ts = int(datetime.strptime(end_date, "%Y-%m-%d").timestamp()) + 86399
-        params = {
-            "lat": city_info["lat"],
-            "lon": city_info["lon"],
-            "type": "hour",
-            "start": start_ts,
-            "end": end_ts,
-            "units": "metric",
-            "appid": api_key,
-        }
-        resp = _request_with_retry(cfg["base_url"], params=params)
-        if resp is not None:
-            try:
-                items = resp.json().get("list", [])
-                rows = []
-                for item in items:
-                    dt = pd.to_datetime(item.get("dt"), unit="s", utc=True)
-                    local_dt = dt.tz_convert("Asia/Kolkata").tz_localize(None)
-                    main = item.get("main", {})
-                    wind = item.get("wind", {})
-                    rows.append(
-                        {
-                            "timestamp": local_dt,
-                            "city": city,
-                            "temperature": main.get("temp"),
-                            "humidity": main.get("humidity"),
-                            "wind_speed": wind.get("speed"),
-                            "source": "openweathermap",
-                        }
-                    )
-                df = pd.DataFrame(rows).dropna(subset=["timestamp"])
-                if not df.empty:
-                    _record_status(city, "OWM Weather", f"OK ({len(df)} rows)")
-                    _save_raw_csv(df, city, "weather_openweathermap", start_date, end_date)
-                    return df
-            except Exception as exc:
-                _record_status(city, "OWM Weather", f"Parse error: {exc}")
-                logger.warning("Failed parsing OpenWeatherMap response for %s: %s", city, exc)
-        else:
-            _record_status(city, "OWM Weather", "Paid-tier only (HTTP 401); falling back to Open-Meteo")
-    else:
-        _record_status(city, "OWM Weather", "Skipped (OPENWEATHER_API_KEY not set)")
-        logger.info("OpenWeatherMap key not configured; trying Open-Meteo archive fallback for %s.", city)
-
-    # Free Open-Meteo historical weather fallback (works without API key or on OWM free tier)
+    # Primary historical weather: Open-Meteo Archive (free, hourly, no key required)
     if city_info:
         om_params = {
             "latitude": city_info["lat"],
@@ -581,6 +535,45 @@ def fetch_weather_data(city: str, start_date: str, end_date: str) -> pd.DataFram
             except Exception as exc:
                 _record_status(city, "Open-Meteo Weather", f"Parse error: {exc}")
                 logger.warning("Failed parsing Open-Meteo response for %s: %s", city, exc)
+
+    # Free-tier OpenWeatherMap fallback (/data/2.5/forecast)
+    if api_key and city_info:
+        params = {
+            "lat": city_info["lat"],
+            "lon": city_info["lon"],
+            "units": "metric",
+            "appid": api_key,
+        }
+        resp = _request_with_retry(cfg["base_url"], params=params)
+        if resp is not None:
+            try:
+                items = resp.json().get("list", [])
+                rows = []
+                for item in items:
+                    dt = pd.to_datetime(item.get("dt"), unit="s", utc=True)
+                    local_dt = dt.tz_convert("Asia/Kolkata").tz_localize(None)
+                    main = item.get("main", {})
+                    wind = item.get("wind", {})
+                    rows.append(
+                        {
+                            "timestamp": local_dt,
+                            "city": city,
+                            "temperature": main.get("temp"),
+                            "humidity": main.get("humidity"),
+                            "wind_speed": wind.get("speed"),
+                            "source": "openweathermap",
+                        }
+                    )
+                df = pd.DataFrame(rows).dropna(subset=["timestamp"])
+                if not df.empty:
+                    _record_status(city, "OWM Weather", f"OK ({len(df)} rows)")
+                    _save_raw_csv(df, city, "weather_openweathermap", start_date, end_date)
+                    return df
+            except Exception as exc:
+                _record_status(city, "OWM Weather", f"Parse error: {exc}")
+                logger.warning("Failed parsing OpenWeatherMap response for %s: %s", city, exc)
+        else:
+            _record_status(city, "OWM Weather", "Request failed")
 
     synth = generate_synthetic_data(city, start_date, end_date)
     weather_df = synth[["timestamp", "city", "temperature", "humidity", "wind_speed", "source"]].copy()
