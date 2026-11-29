@@ -536,11 +536,16 @@ def fetch_weather_data(city: str, start_date: str, end_date: str) -> pd.DataFram
                     )
                 df = pd.DataFrame(rows).dropna(subset=["timestamp"])
                 if not df.empty:
+                    _record_status(city, "OWM Weather", f"OK ({len(df)} rows)")
                     _save_raw_csv(df, city, "weather_openweathermap", start_date, end_date)
                     return df
             except Exception as exc:
+                _record_status(city, "OWM Weather", f"Parse error: {exc}")
                 logger.warning("Failed parsing OpenWeatherMap response for %s: %s", city, exc)
+        else:
+            _record_status(city, "OWM Weather", "Paid-tier only (HTTP 401); falling back to Open-Meteo")
     else:
+        _record_status(city, "OWM Weather", "Skipped (OPENWEATHER_API_KEY not set)")
         logger.info("OpenWeatherMap key not configured; trying Open-Meteo archive fallback for %s.", city)
 
     # Free Open-Meteo historical weather fallback (works without API key or on OWM free tier)
@@ -570,9 +575,11 @@ def fetch_weather_data(city: str, start_date: str, end_date: str) -> pd.DataFram
                         }
                     ).dropna(subset=["timestamp"])
                     if not om_df.empty:
+                        _record_status(city, "Open-Meteo Weather", f"OK ({len(om_df)} rows)")
                         _save_raw_csv(om_df, city, "weather_openmeteo", start_date, end_date)
                         return om_df
             except Exception as exc:
+                _record_status(city, "Open-Meteo Weather", f"Parse error: {exc}")
                 logger.warning("Failed parsing Open-Meteo response for %s: %s", city, exc)
 
     synth = generate_synthetic_data(city, start_date, end_date)
