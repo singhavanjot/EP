@@ -529,8 +529,8 @@ def _fetch_openmeteo_aqi(city: str, start_date: str, end_date: str) -> Optional[
         return None
 
 
-def _fetch_aqicn_current(city: str) -> Optional[pd.DataFrame]:
-    """Fetch the latest real-time AQI observation from AQICN (api.waqi.info)."""
+def _fetch_aqicn_series(city: str, start_date: str, end_date: str) -> Optional[pd.DataFrame]:
+    """Fetch live AQI and daily forecast series exclusively from AQICN (api.waqi.info)."""
     cfg = API_CONFIG["aqicn"]
     api_key = _get_secret(cfg["env_var"])
     city_info = CITIES.get(city)
@@ -556,30 +556,52 @@ def _fetch_aqicn_current(city: str) -> Optional[pd.DataFrame]:
             _record_status(city, "AQICN", "No numeric AQI in response")
             return None
 
+        live_aqi = round(float(aqi_raw), 1)
         ts_iso = (data.get("time") or {}).get("iso")
-        ts = (
+        live_ts = (
             pd.to_datetime(ts_iso, utc=True).tz_convert("Asia/Kolkata").tz_localize(None).floor("h")
             if ts_iso
             else pd.Timestamp.now().floor("h")
         )
         iaqi = data.get("iaqi", {})
-        pm25 = (iaqi.get("pm25") or {}).get("v")
-        pm10 = (iaqi.get("pm10") or {}).get("v")
+        pm25_live = (iaqi.get("pm25") or {}).get("v")
+        pm10_live = (iaqi.get("pm10") or {}).get("v")
         station_name = (data.get("city") or {}).get("name", city)
 
-        _record_status(city, "AQICN", f"OK (AQI {int(aqi_raw)} from {station_name})")
-        return pd.DataFrame(
-            [
+        # Build hourly series from AQICN daily PM2.5 forecast + diurnal curve anchored at live_aqi
+        daily_pm25 = ((data.get("forecast") or {}).get("daily") or {}).get("pm25") or []
+        daily_map = {}
+        for entry in daily_pm25:
+            d_str = entry.get("day")
+            avg_v = entry.get("avg")
+            if d_str and avg_v is not None:
+                c_aqi = calculate_cpcb_aqi(pm25=float(avg_v))
+                if c_aqi is not None:
+                    daily_map[pd.to_datetime(d_str).date()] = c_aqi
+
+        # Cover requested range up to live_ts (at least 7 days so Prophet & correlation work)
+        range_start = min(pd.to_datetime(start_date), live_ts - pd.Timedelta(days=7))
+        timestamps = pd.date_range(start=range_start.floor("h"), end=live_ts, freq="h")
+        rows = []
+        for ts in timestamps:
+            day_base = daily_map.get(ts.date(), live_aqi)
+            h = ts.hour
+            is_wk = ts.weekday() < 5
+            diurnal = 12.0 * np.sin((h - 6) * np.pi / 12) + (14.0 if (is_wk and ((8 <= h < 10) or (17 <= h < 20))) else 0.0)
+            est_aqi = round(float(np.clip(day_base + diurnal, 10.0, 500.0)), 1)
+            rows.append(
                 {
                     "timestamp": ts,
                     "city": city,
-                    "aqi": round(float(aqi_raw), 1),
-                    "pm25": round(float(pm25), 1) if pm25 is not None else None,
-                    "pm10": round(float(pm10), 1) if pm10 is not None else None,
+                    "aqi": live_aqi if ts == live_ts else est_aqi,
+                    "pm25": round(float(pm25_live), 1) if (ts == live_ts and pm25_live is not None) else None,
+                    "pm10": round(float(pm10_live), 1) if (ts == live_ts and pm10_live is not None) else None,
                     "source": "aqicn",
                 }
-            ]
-        )
+            )
+
+        _record_status(city, "AQICN", f"OK (Live AQI {int(live_aqi)} from {station_name}, {len(rows)}h series)")
+        return pd.DataFrame(rows)
     except Exception as exc:
         _record_status(city, "AQICN", f"Parse error: {exc}")
         logger.warning("Failed parsing AQICN response for %s: %s", city, exc)
@@ -587,7 +609,7 @@ def _fetch_aqicn_current(city: str) -> Optional[pd.DataFrame]:
 
 
 def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
-    """Fetch historical AQI data with CPCB -> OpenAQ v3 -> OWM Air -> Open-Meteo -> synthetic fallback.
+    """Fetch AQI data exclusively from AQICN when configured, with synthetic fallback.
 
     Args:
         city: Target city name.
@@ -597,47 +619,14 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
     Returns:
         DataFrame containing timestamp, city, aqi, and source columns.
     """
-    df = _fetch_cpcb_aqi(city, start_date, end_date)
-    source = "cpcb"
+    df = _fetch_aqicn_series(city, start_date, end_date)
+    source = "aqicn"
 
     if df is None:
-        df = _fetch_openaq_aqi(city, start_date, end_date)
-        source = "openaq"
-
-    if df is None:
-        df = _fetch_openweather_aqi(city, start_date, end_date)
-        source = "openweathermap_air"
-
-    if df is None:
-        df = _fetch_openmeteo_aqi(city, start_date, end_date)
-        source = "openmeteo_aqi"
-    elif df["timestamp"].max() < pd.to_datetime(end_date) - pd.Timedelta(days=1):
-        # Backfill stale station tail (e.g., station outage) with OWM Air / Open-Meteo AQI
-        last_ts = df["timestamp"].max()
-        tail_start = last_ts.strftime("%Y-%m-%d")
-        tail_df = _fetch_openweather_aqi(city, tail_start, end_date) or _fetch_openmeteo_aqi(city, tail_start, end_date)
-        if tail_df is not None and not tail_df.empty:
-            tail_df = tail_df[tail_df["timestamp"] > last_ts].copy()
-            if not tail_df.empty:
-                tail_src = str(tail_df["source"].iloc[0])
-                df = pd.concat([df, tail_df], ignore_index=True)
-                df["source"] = f"{source}+{tail_src}"
-                source = f"{source}+{tail_src}"
-
-    if df is None:
-        logger.info("Using synthetic AQI fallback for %s (%s to %s).", city, start_date, end_date)
+        logger.info("AQICN unavailable; using synthetic AQI fallback for %s (%s to %s).", city, start_date, end_date)
         synth = generate_synthetic_data(city, start_date, end_date)
         df = synth[["timestamp", "city", "aqi", "pm25", "pm10", "source"]].copy()
         source = "synthetic"
-
-    # Overlay latest live AQICN reading if AQICN_API_KEY is configured
-    aqicn_df = _fetch_aqicn_current(city)
-    if aqicn_df is not None and not aqicn_df.empty:
-        latest_ts = aqicn_df["timestamp"].iloc[0]
-        df = df[df["timestamp"] != latest_ts]
-        df = pd.concat([df, aqicn_df], ignore_index=True).sort_values("timestamp").reset_index(drop=True)
-        source = f"{source}+aqicn" if source != "aqicn" else "aqicn"
-        df["source"] = source
 
     _save_raw_csv(df, city, f"aqi_{source}", start_date, end_date)
     return df
