@@ -2,6 +2,7 @@
 
 import pytest
 
+from src.data_ingestion import calculate_cpcb_aqi
 from src.health_advisory import aqi_to_category, get_category_color, get_recommended_action
 
 
@@ -40,3 +41,14 @@ def test_advisory_and_color_lookup():
     for cat in ("Good", "Satisfactory", "Moderate", "Poor", "Very Poor", "Severe"):
         assert get_category_color(cat).startswith("#")
         assert len(get_recommended_action(cat)) > 10
+
+
+def test_calculate_cpcb_aqi_breakpoints():
+    """Verify CPCB linear interpolation formula for PM2.5 and PM10 sub-indices."""
+    assert calculate_cpcb_aqi(pm25=0) == 0.0
+    assert calculate_cpcb_aqi(pm25=30) == 50.0
+    # PM2.5 = 100 ug/m3 -> ((300 - 201) / (120 - 90)) * (100 - 90) + 201 = 234.0
+    assert calculate_cpcb_aqi(pm25=100) == 234.0
+    # Overall AQI takes max of PM2.5 and PM10 sub-indices
+    assert calculate_cpcb_aqi(pm25=30, pm10=250) == 200.0
+    assert calculate_cpcb_aqi() is None

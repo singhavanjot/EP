@@ -37,6 +37,58 @@ def _record_status(city: str, provider: str, message: str) -> None:
     _INGESTION_STATUS.setdefault(city, {})[provider] = message
 
 
+# Official CPCB National AQI breakpoints: (B_LO, B_HI, I_LO, I_HI)
+_PM25_BREAKPOINTS = [
+    (0.0, 30.0, 0.0, 50.0),
+    (30.0, 60.0, 51.0, 100.0),
+    (60.0, 90.0, 101.0, 200.0),
+    (90.0, 120.0, 201.0, 300.0),
+    (120.0, 250.0, 301.0, 400.0),
+    (250.0, 500.0, 401.0, 500.0),
+]
+
+_PM10_BREAKPOINTS = [
+    (0.0, 50.0, 0.0, 50.0),
+    (50.0, 100.0, 51.0, 100.0),
+    (100.0, 250.0, 101.0, 200.0),
+    (250.0, 350.0, 201.0, 300.0),
+    (350.0, 430.0, 301.0, 400.0),
+    (430.0, 600.0, 401.0, 500.0),
+]
+
+
+def _compute_sub_index(concentration: float, breakpoints: list) -> float:
+    """Compute CPCB pollutant sub-index via piecewise linear interpolation."""
+    cp = max(0.0, float(concentration))
+    for b_lo, b_hi, i_lo, i_hi in breakpoints:
+        if cp <= b_hi:
+            return ((i_hi - i_lo) / (b_hi - b_lo)) * (cp - b_lo) + i_lo
+    return 500.0
+
+
+def calculate_cpcb_aqi(pm25: Optional[float] = None, pm10: Optional[float] = None) -> Optional[float]:
+    """Calculate CPCB National AQI from PM2.5 and/or PM10 concentrations (ug/m3).
+
+    Uses the official CPCB linear interpolation formula between pollutant breakpoints
+    and returns the maximum sub-index across available pollutants.
+
+    Args:
+        pm25: PM2.5 concentration in ug/m3.
+        pm10: PM10 concentration in ug/m3.
+
+    Returns:
+        Calculated CPCB AQI rounded to 1 decimal place (max 500.0), or None if no valid input.
+    """
+    sub_indices = []
+    if pm25 is not None and pd.notna(pm25) and float(pm25) >= 0:
+        sub_indices.append(_compute_sub_index(float(pm25), _PM25_BREAKPOINTS))
+    if pm10 is not None and pd.notna(pm10) and float(pm10) >= 0:
+        sub_indices.append(_compute_sub_index(float(pm10), _PM10_BREAKPOINTS))
+    if not sub_indices:
+        return None
+    return round(min(500.0, max(sub_indices)), 1)
+
+
 def _get_secret(key: str) -> str:
     """Read an API key from environment variables (.env) or Streamlit Cloud secrets."""
     val = os.getenv(key, "").strip()
@@ -334,15 +386,17 @@ def _fetch_openaq_aqi(city: str, start_date: str, end_date: str) -> Optional[pd.
                 val = item.get("value")
                 if ts is not None and val is not None:
                     pm25 = float(val)
-                    rows.append(
-                        {
-                            "timestamp": pd.to_datetime(ts, utc=True).tz_convert("Asia/Kolkata").tz_localize(None),
-                            "city": city,
-                            "aqi": round(pm25 * 1.7, 1),
-                            "pm25": round(pm25, 1),
-                            "source": "openaq_v3",
-                        }
-                    )
+                    aqi_val = calculate_cpcb_aqi(pm25=pm25)
+                    if aqi_val is not None:
+                        rows.append(
+                            {
+                                "timestamp": pd.to_datetime(ts, utc=True).tz_convert("Asia/Kolkata").tz_localize(None),
+                                "city": city,
+                                "aqi": aqi_val,
+                                "pm25": round(pm25, 1),
+                                "source": "openaq_v3",
+                            }
+                        )
             df = pd.DataFrame(rows).dropna(subset=["timestamp", "aqi"])
             if not df.empty:
                 if df["timestamp"].max() >= fresh_cutoff:
@@ -397,18 +451,19 @@ def _fetch_openweather_aqi(city: str, start_date: str, end_date: str) -> Optiona
             comps = item.get("components", {})
             pm25 = comps.get("pm2_5")
             pm10 = comps.get("pm10")
-            if pm25 is not None:
-                approx_aqi = round(float(pm25) * 1.7, 1)
-                rows.append(
-                    {
-                        "timestamp": dt,
-                        "city": city,
-                        "aqi": approx_aqi,
-                        "pm25": round(float(pm25), 1),
-                        "pm10": round(float(pm10), 1) if pm10 is not None else None,
-                        "source": "openweathermap_air",
-                    }
-                )
+            if pm25 is not None or pm10 is not None:
+                cpcb_aqi = calculate_cpcb_aqi(pm25=pm25, pm10=pm10)
+                if cpcb_aqi is not None:
+                    rows.append(
+                        {
+                            "timestamp": dt,
+                            "city": city,
+                            "aqi": cpcb_aqi,
+                            "pm25": round(float(pm25), 1) if pm25 is not None else None,
+                            "pm10": round(float(pm10), 1) if pm10 is not None else None,
+                            "source": "openweathermap_air",
+                        }
+                    )
         df = pd.DataFrame(rows).dropna(subset=["timestamp", "aqi"])
         if not df.empty:
             _record_status(city, "OWM Air", f"OK ({len(df)} rows)")
@@ -460,7 +515,11 @@ def _fetch_openmeteo_aqi(city: str, start_date: str, end_date: str) -> Optional[
         if df.empty:
             _record_status(city, "Open-Meteo AQI", "0 valid PM2.5 rows")
             return None
-        df["aqi"] = (df["pm25"] * 1.7).round(1)
+        df["aqi"] = df.apply(
+            lambda r: calculate_cpcb_aqi(pm25=r["pm25"], pm10=r["pm10"] if "pm10" in r else None),
+            axis=1,
+        )
+        df = df.dropna(subset=["aqi"])
         df["source"] = "openmeteo_aqi"
         _record_status(city, "Open-Meteo AQI", f"OK ({len(df)} rows)")
         return df[["timestamp", "city", "aqi", "pm25", "pm10", "source"]]
