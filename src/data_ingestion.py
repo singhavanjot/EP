@@ -559,9 +559,12 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
         # Backfill stale station tail (e.g., station outage) with OWM Air / Open-Meteo AQI
         last_ts = df["timestamp"].max()
         tail_start = last_ts.strftime("%Y-%m-%d")
-        tail_df = _fetch_openweather_aqi(city, tail_start, end_date) or _fetch_openmeteo_aqi(city, tail_start, end_date)
+        tail_df = _fetch_openweather_aqi(city, tail_start, end_date)
+        if tail_df is None or tail_df.empty:
+            tail_df = _fetch_openmeteo_aqi(city, tail_start, end_date)
         if tail_df is not None and not tail_df.empty:
-            tail_df = tail_df[tail_df["timestamp"] > last_ts].copy()
+            now_ist = pd.Timestamp.now().floor("h")
+            tail_df = tail_df[(tail_df["timestamp"] > last_ts) & (tail_df["timestamp"] <= now_ist)].copy()
             if not tail_df.empty:
                 tail_src = str(tail_df["source"].iloc[0])
                 df = pd.concat([df, tail_df], ignore_index=True)
