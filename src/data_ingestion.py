@@ -529,6 +529,63 @@ def _fetch_openmeteo_aqi(city: str, start_date: str, end_date: str) -> Optional[
         return None
 
 
+def _fetch_aqicn_current(city: str) -> Optional[pd.DataFrame]:
+    """Fetch the latest real-time AQI observation from AQICN (api.waqi.info)."""
+    cfg = API_CONFIG["aqicn"]
+    api_key = _get_secret(cfg["env_var"])
+    city_info = CITIES.get(city)
+    if not api_key or not city_info:
+        _record_status(city, "AQICN", "Skipped (AQICN_API_KEY not set)")
+        return None
+
+    url = f"{cfg['base_url']}/geo:{city_info['lat']};{city_info['lon']}/"
+    resp = _request_with_retry(url, params={"token": api_key})
+    if resp is None:
+        _record_status(city, "AQICN", "Request failed")
+        return None
+
+    try:
+        payload = resp.json()
+        if payload.get("status") != "ok":
+            _record_status(city, "AQICN", f"API error: {payload.get('data', 'unknown')}")
+            return None
+
+        data = payload.get("data", {})
+        aqi_raw = pd.to_numeric(data.get("aqi"), errors="coerce")
+        if pd.isna(aqi_raw):
+            _record_status(city, "AQICN", "No numeric AQI in response")
+            return None
+
+        ts_iso = (data.get("time") or {}).get("iso")
+        ts = (
+            pd.to_datetime(ts_iso, utc=True).tz_convert("Asia/Kolkata").tz_localize(None).floor("h")
+            if ts_iso
+            else pd.Timestamp.now().floor("h")
+        )
+        iaqi = data.get("iaqi", {})
+        pm25 = (iaqi.get("pm25") or {}).get("v")
+        pm10 = (iaqi.get("pm10") or {}).get("v")
+        station_name = (data.get("city") or {}).get("name", city)
+
+        _record_status(city, "AQICN", f"OK (AQI {int(aqi_raw)} from {station_name})")
+        return pd.DataFrame(
+            [
+                {
+                    "timestamp": ts,
+                    "city": city,
+                    "aqi": round(float(aqi_raw), 1),
+                    "pm25": round(float(pm25), 1) if pm25 is not None else None,
+                    "pm10": round(float(pm10), 1) if pm10 is not None else None,
+                    "source": "aqicn",
+                }
+            ]
+        )
+    except Exception as exc:
+        _record_status(city, "AQICN", f"Parse error: {exc}")
+        logger.warning("Failed parsing AQICN response for %s: %s", city, exc)
+        return None
+
+
 def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
     """Fetch historical AQI data with CPCB -> OpenAQ v3 -> OWM Air -> Open-Meteo -> synthetic fallback.
 
@@ -572,6 +629,15 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
         synth = generate_synthetic_data(city, start_date, end_date)
         df = synth[["timestamp", "city", "aqi", "pm25", "pm10", "source"]].copy()
         source = "synthetic"
+
+    # Overlay latest live AQICN reading if AQICN_API_KEY is configured
+    aqicn_df = _fetch_aqicn_current(city)
+    if aqicn_df is not None and not aqicn_df.empty:
+        latest_ts = aqicn_df["timestamp"].iloc[0]
+        df = df[df["timestamp"] != latest_ts]
+        df = pd.concat([df, aqicn_df], ignore_index=True).sort_values("timestamp").reset_index(drop=True)
+        source = f"{source}+aqicn" if source != "aqicn" else "aqicn"
+        df["source"] = source
 
     _save_raw_csv(df, city, f"aqi_{source}", start_date, end_date)
     return df
