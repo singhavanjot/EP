@@ -83,10 +83,6 @@ API_CONFIG: Dict[str, Dict[str, str]] = {
         "base_url": "https://archive-api.open-meteo.com/v1/archive",
         "air_quality_url": "https://air-quality-api.open-meteo.com/v1/air-quality",
     },
-    "aqicn": {
-        "base_url": "https://api.waqi.info/feed",
-        "env_var": "AQICN_API_KEY",
-    },
 }
 
 # Request retry configuration
