@@ -201,8 +201,8 @@ def generate_synthetic_data(
     """
     city_baselines = {
         "Ludhiana": 155.0,
+        "Delhi": 185.0,
         "Amritsar": 135.0,
-        "Chandigarh": 95.0,
     }
     base_aqi = city_baselines.get(city, 120.0)
 

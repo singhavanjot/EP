@@ -424,7 +424,7 @@ def main() -> None:
     st.title("See what you're breathing. Know what's next.")
     st.markdown(
         '<p class="as-subhead">AirSense connects weekday traffic patterns to air quality across Ludhiana, '
-        "Chandigarh, and Amritsar, and forecasts the next 24 hours so numbers become decisions.</p>",
+        "Delhi, and Amritsar, and forecasts the next 24 hours so numbers become decisions.</p>",
         unsafe_allow_html=True,
     )
 

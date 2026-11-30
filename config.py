@@ -25,12 +25,12 @@ CITIES: Dict[str, Dict[str, Any]] = {
         "openaq_location_id": 8118,
         "timezone": "Asia/Kolkata",
     },
-    "Chandigarh": {
-        "lat": 30.7401,
-        "lon": 76.7826,
-        "state": "Chandigarh",
-        "cpcb_station": "Sector-25, Chandigarh - CPCC",
-        "openaq_location_id": 8244,
+    "Delhi": {
+        "lat": 28.6139,
+        "lon": 77.2090,
+        "state": "Delhi",
+        "cpcb_station": "ITO, Delhi - CPCB",
+        "openaq_location_id": None,
         "timezone": "Asia/Kolkata",
     },
     "Amritsar": {
