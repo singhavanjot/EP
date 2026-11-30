@@ -290,6 +290,10 @@ def _fetch_openaq_aqi(city: str, start_date: str, end_date: str) -> Optional[pd.
         _record_status(city, "OpenAQ v3", "No OpenAQ locations found")
         return None
 
+    best_df: Optional[pd.DataFrame] = None
+    best_loc_id: Optional[int] = None
+    fresh_cutoff = pd.to_datetime(end_date) - pd.Timedelta(days=1)
+
     for location_id in candidate_loc_ids:
         loc_url = f"{cfg['base_url']}/locations/{location_id}/sensors"
         loc_resp = _request_with_retry(loc_url, headers=headers)
@@ -307,17 +311,20 @@ def _fetch_openaq_aqi(city: str, start_date: str, end_date: str) -> Optional[pd.
             if not pm25_sensor_id:
                 continue
 
-            meas_url = f"{cfg['base_url']}/sensors/{pm25_sensor_id}/measurements"
             params = {
                 "datetime_from": f"{start_date}T00:00:00Z",
                 "datetime_to": f"{end_date}T23:59:59Z",
                 "limit": 1000,
             }
-            resp = _request_with_retry(meas_url, params=params, headers=headers)
-            if resp is None:
-                continue
-
-            results = resp.json().get("results", [])
+            # Prefer hourly aggregates (504 rows for 21d) so sub-hourly readings don't hit limit=1000
+            results = []
+            for endpoint in ("hours", "measurements"):
+                meas_url = f"{cfg['base_url']}/sensors/{pm25_sensor_id}/{endpoint}"
+                resp = _request_with_retry(meas_url, params=params, headers=headers)
+                if resp is not None:
+                    results = resp.json().get("results", [])
+                    if results:
+                        break
             if not results:
                 continue
 
@@ -338,10 +345,22 @@ def _fetch_openaq_aqi(city: str, start_date: str, end_date: str) -> Optional[pd.
                     )
             df = pd.DataFrame(rows).dropna(subset=["timestamp", "aqi"])
             if not df.empty:
-                _record_status(city, "OpenAQ v3", f"OK ({len(df)} rows from location {location_id})")
-                return df
+                if df["timestamp"].max() >= fresh_cutoff:
+                    _record_status(city, "OpenAQ v3", f"OK ({len(df)} rows from location {location_id})")
+                    return df
+                if best_df is None or df["timestamp"].max() > best_df["timestamp"].max():
+                    best_df = df
+                    best_loc_id = location_id
         except Exception as exc:
             logger.warning("Failed parsing OpenAQ v3 response for %s: %s", city, exc)
+
+    if best_df is not None:
+        _record_status(
+            city,
+            "OpenAQ v3",
+            f"OK ({len(best_df)} rows from location {best_loc_id}, latest {best_df['timestamp'].max().strftime('%Y-%m-%d')})",
+        )
+        return best_df
 
     _record_status(city, "OpenAQ v3", "0 measurements in date range")
     return None
@@ -476,6 +495,18 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
     if df is None:
         df = _fetch_openmeteo_aqi(city, start_date, end_date)
         source = "openmeteo_aqi"
+    elif df["timestamp"].max() < pd.to_datetime(end_date) - pd.Timedelta(days=1):
+        # Backfill stale station tail (e.g., station outage) with OWM Air / Open-Meteo AQI
+        last_ts = df["timestamp"].max()
+        tail_start = last_ts.strftime("%Y-%m-%d")
+        tail_df = _fetch_openweather_aqi(city, tail_start, end_date) or _fetch_openmeteo_aqi(city, tail_start, end_date)
+        if tail_df is not None and not tail_df.empty:
+            tail_df = tail_df[tail_df["timestamp"] > last_ts].copy()
+            if not tail_df.empty:
+                tail_src = str(tail_df["source"].iloc[0])
+                df = pd.concat([df, tail_df], ignore_index=True)
+                df["source"] = f"{source}+{tail_src}"
+                source = f"{source}+{tail_src}"
 
     if df is None:
         logger.info("Using synthetic AQI fallback for %s (%s to %s).", city, start_date, end_date)
