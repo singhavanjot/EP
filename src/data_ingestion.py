@@ -89,6 +89,17 @@ def calculate_cpcb_aqi(pm25: Optional[float] = None, pm10: Optional[float] = Non
     return round(min(500.0, max(sub_indices)), 1)
 
 
+def _apply_cpcb_24h_aqi(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute CPCB AQI using 24-hour rolling mean PM2.5/PM10 per official CPCB standard."""
+    if df.empty:
+        return df
+    out = df.sort_values("timestamp").reset_index(drop=True).copy()
+    pm25_24h = out["pm25"].rolling(24, min_periods=1).mean() if "pm25" in out.columns else pd.Series([None] * len(out))
+    pm10_24h = out["pm10"].rolling(24, min_periods=1).mean() if "pm10" in out.columns else pd.Series([None] * len(out))
+    out["aqi"] = [calculate_cpcb_aqi(pm25=p25, pm10=p10) for p25, p10 in zip(pm25_24h, pm10_24h)]
+    return out.dropna(subset=["aqi"]).reset_index(drop=True)
+
+
 def _get_secret(key: str) -> str:
     """Read an API key from environment variables (.env) or Streamlit Cloud secrets."""
     val = os.getenv(key, "").strip()
@@ -386,18 +397,15 @@ def _fetch_openaq_aqi(city: str, start_date: str, end_date: str) -> Optional[pd.
                 val = item.get("value")
                 if ts is not None and val is not None:
                     pm25 = float(val)
-                    aqi_val = calculate_cpcb_aqi(pm25=pm25)
-                    if aqi_val is not None:
-                        rows.append(
-                            {
-                                "timestamp": pd.to_datetime(ts, utc=True).tz_convert("Asia/Kolkata").tz_localize(None),
-                                "city": city,
-                                "aqi": aqi_val,
-                                "pm25": round(pm25, 1),
-                                "source": "openaq_v3",
-                            }
-                        )
-            df = pd.DataFrame(rows).dropna(subset=["timestamp", "aqi"])
+                    rows.append(
+                        {
+                            "timestamp": pd.to_datetime(ts, utc=True).tz_convert("Asia/Kolkata").tz_localize(None),
+                            "city": city,
+                            "pm25": round(pm25, 1),
+                            "source": "openaq_v3",
+                        }
+                    )
+            df = _apply_cpcb_24h_aqi(pd.DataFrame(rows).dropna(subset=["timestamp", "pm25"]))
             if not df.empty:
                 if df["timestamp"].max() >= fresh_cutoff:
                     _record_status(city, "OpenAQ v3", f"OK ({len(df)} rows from location {location_id})")
@@ -452,19 +460,16 @@ def _fetch_openweather_aqi(city: str, start_date: str, end_date: str) -> Optiona
             pm25 = comps.get("pm2_5")
             pm10 = comps.get("pm10")
             if pm25 is not None or pm10 is not None:
-                cpcb_aqi = calculate_cpcb_aqi(pm25=pm25, pm10=pm10)
-                if cpcb_aqi is not None:
-                    rows.append(
-                        {
-                            "timestamp": dt,
-                            "city": city,
-                            "aqi": cpcb_aqi,
-                            "pm25": round(float(pm25), 1) if pm25 is not None else None,
-                            "pm10": round(float(pm10), 1) if pm10 is not None else None,
-                            "source": "openweathermap_air",
-                        }
-                    )
-        df = pd.DataFrame(rows).dropna(subset=["timestamp", "aqi"])
+                rows.append(
+                    {
+                        "timestamp": dt,
+                        "city": city,
+                        "pm25": round(float(pm25), 1) if pm25 is not None else None,
+                        "pm10": round(float(pm10), 1) if pm10 is not None else None,
+                        "source": "openweathermap_air",
+                    }
+                )
+        df = _apply_cpcb_24h_aqi(pd.DataFrame(rows).dropna(subset=["timestamp"]))
         if not df.empty:
             _record_status(city, "OWM Air", f"OK ({len(df)} rows)")
             return df
@@ -515,11 +520,7 @@ def _fetch_openmeteo_aqi(city: str, start_date: str, end_date: str) -> Optional[
         if df.empty:
             _record_status(city, "Open-Meteo AQI", "0 valid PM2.5 rows")
             return None
-        df["aqi"] = df.apply(
-            lambda r: calculate_cpcb_aqi(pm25=r["pm25"], pm10=r["pm10"] if "pm10" in r else None),
-            axis=1,
-        )
-        df = df.dropna(subset=["aqi"])
+        df = _apply_cpcb_24h_aqi(df)
         df["source"] = "openmeteo_aqi"
         _record_status(city, "Open-Meteo AQI", f"OK ({len(df)} rows)")
         return df[["timestamp", "city", "aqi", "pm25", "pm10", "source"]]

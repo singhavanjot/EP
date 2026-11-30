@@ -22,7 +22,7 @@ CITIES: Dict[str, Dict[str, Any]] = {
         "lon": 75.8573,
         "state": "Punjab",
         "cpcb_station": "Punjab Agricultural University, Ludhiana - PPCB",
-        "openaq_location_id": 8118,
+        "openaq_location_id": 5569,
         "timezone": "Asia/Kolkata",
     },
     "Chandigarh": {
