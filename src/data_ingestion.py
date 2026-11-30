@@ -529,6 +529,65 @@ def _fetch_openmeteo_aqi(city: str, start_date: str, end_date: str) -> Optional[
         return None
 
 
+def _fetch_dharun_aqi(city: str) -> Optional[pd.DataFrame]:
+    """Fetch latest official CPCB/PPCB/CPCC station AQI from api.dharun.dev."""
+    url = API_CONFIG["dharun"]["base_url"]
+    resp = _request_with_retry(url, params={"city": city}, max_retries=2, timeout=10)
+    if resp is None:
+        _record_status(city, "CPCB Live (dharun.dev)", "Request failed")
+        return None
+
+    try:
+        stations = resp.json().get("data", [])
+        if not stations:
+            _record_status(city, "CPCB Live (dharun.dev)", "0 stations returned")
+            return None
+
+        # Prefer station matching config cpcb_station, otherwise first valid station
+        preferred_name = (CITIES.get(city, {}).get("cpcb_station") or "").lower()
+        chosen = None
+        for stn in stations:
+            if preferred_name and preferred_name in str(stn.get("station", "")).lower():
+                chosen = stn
+                break
+        if chosen is None:
+            chosen = stations[0]
+
+        aqi_val = pd.to_numeric(chosen.get("aqi"), errors="coerce")
+        if pd.isna(aqi_val):
+            _record_status(city, "CPCB Live (dharun.dev)", "No numeric AQI")
+            return None
+
+        updated_str = chosen.get("updated")
+        ts = pd.to_datetime(updated_str, errors="coerce")
+        if pd.isna(ts):
+            ts = pd.Timestamp.now()
+        ts = ts.floor("h")
+
+        pollutants = chosen.get("pollutants", {})
+        pm25 = (pollutants.get("PM2.5") or {}).get("avg")
+        pm10 = (pollutants.get("PM10") or {}).get("avg")
+        stn_name = chosen.get("station", city)
+
+        _record_status(city, "CPCB Live (dharun.dev)", f"OK (AQI {int(aqi_val)} at {stn_name})")
+        return pd.DataFrame(
+            [
+                {
+                    "timestamp": ts,
+                    "city": city,
+                    "aqi": round(float(aqi_val), 1),
+                    "pm25": round(float(pm25), 1) if pm25 is not None else None,
+                    "pm10": round(float(pm10), 1) if pm10 is not None else None,
+                    "source": "cpcb_live",
+                }
+            ]
+        )
+    except Exception as exc:
+        _record_status(city, "CPCB Live (dharun.dev)", f"Parse error: {exc}")
+        logger.warning("Failed parsing api.dharun.dev response for %s: %s", city, exc)
+        return None
+
+
 def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
     """Fetch historical AQI data with CPCB -> OpenAQ v3 -> OWM Air -> Open-Meteo -> synthetic fallback.
 
@@ -572,6 +631,15 @@ def fetch_aqi_data(city: str, start_date: str, end_date: str) -> pd.DataFrame:
         synth = generate_synthetic_data(city, start_date, end_date)
         df = synth[["timestamp", "city", "aqi", "pm25", "pm10", "source"]].copy()
         source = "synthetic"
+
+    # Overlay latest official CPCB/PPCB station reading from api.dharun.dev
+    live_df = _fetch_dharun_aqi(city)
+    if live_df is not None and not live_df.empty:
+        live_ts = live_df["timestamp"].iloc[0]
+        df = df[df["timestamp"] != live_ts]
+        df = pd.concat([df, live_df], ignore_index=True).sort_values("timestamp").reset_index(drop=True)
+        source = f"{source}+cpcb_live" if source != "cpcb_live" else "cpcb_live"
+        df["source"] = source
 
     _save_raw_csv(df, city, f"aqi_{source}", start_date, end_date)
     return df

@@ -83,6 +83,9 @@ API_CONFIG: Dict[str, Dict[str, str]] = {
         "base_url": "https://archive-api.open-meteo.com/v1/archive",
         "air_quality_url": "https://air-quality-api.open-meteo.com/v1/air-quality",
     },
+    "dharun": {
+        "base_url": "https://api.dharun.dev/v1/air-quality",
+    },
 }
 
 # Request retry configuration
