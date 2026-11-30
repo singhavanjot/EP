@@ -93,7 +93,7 @@ def _fit_prophet_or_fallback(train_df: pd.DataFrame) -> Any:
     """Fit Prophet with damped trend, falling back to Fourier+Trend Ridge if CmdStan fails."""
     try:
         model = Prophet(
-            daily_seasonality=True,
+            daily_seasonality=4,
             weekly_seasonality=True,
             yearly_seasonality=False,
             changepoint_prior_scale=0.01,
@@ -104,12 +104,10 @@ def _fit_prophet_or_fallback(train_df: pd.DataFrame) -> Any:
         logger.warning("Prophet/CmdStan execution failed (%s); using Fourier-trend fallback.", exc)
         model = _FourierTrendFallbackModel().fit(train_df)
 
-    # Anchor short-term level to the latest observed AQI to prevent step discontinuities
     last_row = train_df.iloc[[-1]]
-    last_pred = float(model.predict(last_row[["ds"]])["yhat"].iloc[0])
     model.last_observed_ds_ = pd.to_datetime(last_row["ds"].iloc[0])
     model.last_observed_aqi_ = float(last_row["y"].iloc[0])
-    model.level_offset_ = model.last_observed_aqi_ - last_pred
+    model.model_version_ = 2
     return model
 
 
@@ -148,7 +146,8 @@ def train_forecast_model(
             with open(cache_path, "rb") as f:
                 cached_model: Prophet = pickle.load(f)
             if (
-                getattr(cached_model, "last_observed_ds_", None) == latest_ds
+                getattr(cached_model, "model_version_", None) == 2
+                and getattr(cached_model, "last_observed_ds_", None) == latest_ds
                 and getattr(cached_model, "last_observed_aqi_", None) == latest_aqi
                 and getattr(cached_model, "row_count_", None) == row_count
             ):
@@ -216,9 +215,10 @@ def predict_next_hours(model: Prophet, hours: int = 24) -> pd.DataFrame:
     future = model.make_future_dataframe(periods=horizon, freq="h", include_history=False)
     forecast = model.predict(future)[["ds", "yhat", "yhat_lower", "yhat_upper"]].copy()
 
-    offset = float(getattr(model, "level_offset_", 0.0))
-    if offset != 0.0:
-        steps = np.arange(1, len(forecast) + 1, dtype=float)
+    last_obs_aqi = getattr(model, "last_observed_aqi_", None)
+    if last_obs_aqi is not None and not forecast.empty:
+        offset = float(last_obs_aqi) - float(forecast["yhat"].iloc[0])
+        steps = np.arange(len(forecast), dtype=float)
         decay = offset * np.exp(-steps / 12.0)
         for col in ("yhat", "yhat_lower", "yhat_upper"):
             forecast[col] = forecast[col].to_numpy(dtype=float) + decay
