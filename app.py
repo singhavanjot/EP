@@ -241,7 +241,7 @@ def _render_historical_trend(city_frames: Dict[str, pd.DataFrame], primary_city:
             )
         )
 
-    fig.add_hline(y=201, line_dash="dash", line_color="#FF8A00", annotation_text="Poor / Alert Threshold (201)")
+    fig.add_hline(y=101, line_dash="dash", line_color="#E88B28", annotation_text="Poor / Alert Threshold (101)")
     _style_plotly(fig, height=420)
     fig.update_layout(legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
     st.plotly_chart(fig, width="stretch")
@@ -357,7 +357,7 @@ def _render_seasonal_heatmap(primary_city: str, df: pd.DataFrame) -> None:
 
 def _render_alerts_panel(primary_city: str, df: pd.DataFrame):
     """Render severe-AQI alerts summary and flagged hours table."""
-    st.subheader(f"Severe-AQI Alerts (Poor or Worse, AQI >= 201) — {primary_city}")
+    st.subheader(f"Severe-AQI Alerts (Poor or Worse, AQI >= 101) — {primary_city}")
     alerts_summary = summarize_alerts(df)
     flagged = flag_severe_hours(df)
 
@@ -385,12 +385,12 @@ def _render_project_info_tabs() -> None:
 
     with tab2:
         bands = [
-            ("Good (0–50)", "#00B050", "Minimal impact; safe for normal outdoor activity."),
-            ("Satisfactory (51–100)", "#8BC34A", "Minor breathing discomfort to sensitive people."),
-            ("Moderate (101–200)", "#FFD21F", "Discomfort for lung/heart patients, children, older adults."),
-            ("Poor (201–300)", "#FF8A00", "Breathing discomfort on prolonged exposure; limit outdoor exertion."),
-            ("Very Poor (301–400)", "#E53935", "Respiratory illness risk; keep windows closed."),
-            ("Severe (401+)", "#8E1B3A", "Health emergency; stay indoors and avoid physical exertion."),
+            ("Good (0–50)", "#55B81E", "Minimal impact; safe for normal outdoor activity."),
+            ("Moderate (51–100)", "#E8C423", "Acceptable; sensitive individuals should limit prolonged exertion."),
+            ("Poor (101–150)", "#E88B28", "Discomfort for lung/heart patients, children, older adults."),
+            ("Unhealthy (151–200)", "#E24A68", "Everyone may feel effects; avoid prolonged outdoor exertion."),
+            ("Severe (201–300)", "#9D44B5", "Health alert; keep windows closed and limit outdoor activity."),
+            ("Hazardous (301+)", "#C81D25", "Health emergency; stay indoors and avoid all physical exertion."),
         ]
         cols = st.columns(3)
         for idx, (label, color, desc) in enumerate(bands):

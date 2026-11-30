@@ -1,4 +1,4 @@
-"""Tests for Module 5: CPCB AQI-to-category mapping and health advisories."""
+"""Tests for Module 5: AQI-to-category mapping and health advisories."""
 
 import pytest
 
@@ -11,20 +11,20 @@ from src.health_advisory import aqi_to_category, get_category_color, get_recomme
     [
         (0, "Good"),
         (50, "Good"),
-        (51, "Satisfactory"),
-        (100, "Satisfactory"),
-        (101, "Moderate"),
-        (200, "Moderate"),
-        (201, "Poor"),
-        (300, "Poor"),
-        (301, "Very Poor"),
-        (400, "Very Poor"),
-        (401, "Severe"),
-        (500, "Severe"),
+        (51, "Moderate"),
+        (100, "Moderate"),
+        (101, "Poor"),
+        (150, "Poor"),
+        (151, "Unhealthy"),
+        (200, "Unhealthy"),
+        (201, "Severe"),
+        (300, "Severe"),
+        (301, "Hazardous"),
+        (500, "Hazardous"),
     ],
 )
-def test_aqi_to_category_cpcb_boundaries(aqi, expected_category):
-    """Verify exact CPCB boundary thresholds map to the expected category."""
+def test_aqi_to_category_boundaries(aqi, expected_category):
+    """Verify exact AQI category boundary thresholds map as expected."""
     assert aqi_to_category(aqi) == expected_category
 
 
@@ -37,8 +37,8 @@ def test_aqi_to_category_rejects_negative_and_nan():
 
 
 def test_advisory_and_color_lookup():
-    """Every CPCB category has a non-empty advisory and hex color."""
-    for cat in ("Good", "Satisfactory", "Moderate", "Poor", "Very Poor", "Severe"):
+    """Every AQI category has a non-empty advisory and hex color."""
+    for cat in ("Good", "Moderate", "Poor", "Unhealthy", "Severe", "Hazardous"):
         assert get_category_color(cat).startswith("#")
         assert len(get_recommended_action(cat)) > 10
 

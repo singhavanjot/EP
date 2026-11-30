@@ -51,18 +51,18 @@ PEAK_HOUR_WINDOWS: List[Tuple[int, int]] = [
 ]
 WEEKDAYS_ONLY_PEAK: bool = True
 
-# CPCB official AQI health category bands: (min_aqi, max_aqi, category, color_hex)
+# AQI health category bands: (min_aqi, max_aqi, category, color_hex)
 AQI_CATEGORIES: List[Tuple[float, float, str, str]] = [
-    (0, 50, "Good", "#00B050"),
-    (51, 100, "Satisfactory", "#92D050"),
-    (101, 200, "Moderate", "#FFFF00"),
-    (201, 300, "Poor", "#FF9900"),
-    (301, 400, "Very Poor", "#FF0000"),
-    (401, float("inf"), "Severe", "#990000"),
+    (0, 50, "Good", "#55B81E"),
+    (51, 100, "Moderate", "#E8C423"),
+    (101, 150, "Poor", "#E88B28"),
+    (151, 200, "Unhealthy", "#E24A68"),
+    (201, 300, "Severe", "#9D44B5"),
+    (301, float("inf"), "Hazardous", "#C81D25"),
 ]
 
-# Severe-AQI alert threshold (CPCB "Poor" starts at 201)
-SEVERE_AQI_THRESHOLD: float = 201.0
+# Alert threshold ("Poor" starts at 101)
+SEVERE_AQI_THRESHOLD: float = 101.0
 
 # API base URLs and environment variable names (never hardcode keys)
 API_CONFIG: Dict[str, Dict[str, str]] = {
