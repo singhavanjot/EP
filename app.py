@@ -286,6 +286,24 @@ def _render_forecast_panel(primary_city: str, df: pd.DataFrame, horizon_hours: i
         )
 
     recent_tail = df.sort_values("timestamp").tail(48)
+    last_obs = recent_tail.iloc[-1]
+    fc_plot = pd.concat(
+        [
+            pd.DataFrame(
+                [
+                    {
+                        "ds": last_obs["timestamp"],
+                        "yhat": float(last_obs["aqi"]),
+                        "yhat_lower": float(last_obs["aqi"]),
+                        "yhat_upper": float(last_obs["aqi"]),
+                    }
+                ]
+            ),
+            forecast_df,
+        ],
+        ignore_index=True,
+    )
+
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
@@ -298,8 +316,8 @@ def _render_forecast_panel(primary_city: str, df: pd.DataFrame, horizon_hours: i
     )
     fig.add_trace(
         go.Scatter(
-            x=forecast_df["ds"],
-            y=forecast_df["yhat_upper"],
+            x=fc_plot["ds"],
+            y=fc_plot["yhat_upper"],
             mode="lines",
             line=dict(width=0),
             showlegend=False,
@@ -307,8 +325,8 @@ def _render_forecast_panel(primary_city: str, df: pd.DataFrame, horizon_hours: i
     )
     fig.add_trace(
         go.Scatter(
-            x=forecast_df["ds"],
-            y=forecast_df["yhat_lower"],
+            x=fc_plot["ds"],
+            y=fc_plot["yhat_lower"],
             mode="lines",
             fill="tonexty",
             fillcolor="rgba(255, 138, 0, 0.18)",
@@ -318,8 +336,8 @@ def _render_forecast_panel(primary_city: str, df: pd.DataFrame, horizon_hours: i
     )
     fig.add_trace(
         go.Scatter(
-            x=forecast_df["ds"],
-            y=forecast_df["yhat"],
+            x=fc_plot["ds"],
+            y=fc_plot["yhat"],
             mode="lines+markers",
             name="Forecasted AQI",
             line=dict(color="#FF8A00", width=2.5),

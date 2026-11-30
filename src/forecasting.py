@@ -121,19 +121,29 @@ def train_forecast_model(
     Returns:
         Trained Prophet (or fallback) model instance with `eval_metrics_` attribute.
     """
+    prophet_df = _prepare_prophet_df(df)
+    if len(prophet_df) < 12:
+        raise ValueError(f"Need at least 12 hourly observations to train Prophet for {city}.")
+
+    latest_ds = prophet_df["ds"].max()
+    latest_aqi = float(prophet_df["y"].iloc[-1])
+    row_count = len(prophet_df)
+
     cache_path = _model_cache_path(city)
     if use_cache and cache_path.exists():
         try:
             with open(cache_path, "rb") as f:
                 cached_model: Prophet = pickle.load(f)
-            logger.info("Loaded cached forecast model for %s from %s.", city, cache_path)
-            return cached_model
+            if (
+                getattr(cached_model, "last_observed_ds_", None) == latest_ds
+                and getattr(cached_model, "last_observed_aqi_", None) == latest_aqi
+                and getattr(cached_model, "row_count_", None) == row_count
+            ):
+                logger.info("Loaded cached forecast model for %s from %s.", city, cache_path)
+                return cached_model
+            logger.info("Cached forecast model for %s is stale; retraining on updated data.", city)
         except Exception as exc:
             logger.warning("Failed loading cached model for %s (%s); retraining.", city, exc)
-
-    prophet_df = _prepare_prophet_df(df)
-    if len(prophet_df) < 12:
-        raise ValueError(f"Need at least 12 hourly observations to train Prophet for {city}.")
 
     eval_metrics: Dict[str, Optional[float]] = {"mae": None, "rmse": None, "holdout_hours": 0}
 
@@ -163,7 +173,9 @@ def train_forecast_model(
 
     final_model = _fit_prophet_or_fallback(prophet_df)
     final_model.eval_metrics_ = eval_metrics
-    final_model.last_observed_ds_ = prophet_df["ds"].max()
+    final_model.last_observed_ds_ = latest_ds
+    final_model.last_observed_aqi_ = latest_aqi
+    final_model.row_count_ = row_count
 
     try:
         with open(cache_path, "wb") as f:
