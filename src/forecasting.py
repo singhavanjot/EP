@@ -90,14 +90,27 @@ def _prepare_prophet_df(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _fit_prophet_or_fallback(train_df: pd.DataFrame) -> Any:
-    """Fit Prophet, falling back to Fourier+Trend Ridge if CmdStan fails at runtime."""
+    """Fit Prophet with damped trend, falling back to Fourier+Trend Ridge if CmdStan fails."""
     try:
-        model = Prophet(daily_seasonality=True, weekly_seasonality=True, yearly_seasonality=False)
+        model = Prophet(
+            daily_seasonality=True,
+            weekly_seasonality=True,
+            yearly_seasonality=False,
+            changepoint_prior_scale=0.01,
+            n_changepoints=10,
+        )
         model.fit(train_df)
-        return model
     except (RuntimeError, OSError) as exc:
         logger.warning("Prophet/CmdStan execution failed (%s); using Fourier-trend fallback.", exc)
-        return _FourierTrendFallbackModel().fit(train_df)
+        model = _FourierTrendFallbackModel().fit(train_df)
+
+    # Anchor short-term level to the latest observed AQI to prevent step discontinuities
+    last_row = train_df.iloc[[-1]]
+    last_pred = float(model.predict(last_row[["ds"]])["yhat"].iloc[0])
+    model.last_observed_ds_ = pd.to_datetime(last_row["ds"].iloc[0])
+    model.last_observed_aqi_ = float(last_row["y"].iloc[0])
+    model.level_offset_ = model.last_observed_aqi_ - last_pred
+    return model
 
 
 def train_forecast_model(
@@ -154,9 +167,9 @@ def train_forecast_model(
         test_df = prophet_df.iloc[-effective_holdout:].copy()
 
         val_model = _fit_prophet_or_fallback(train_df)
-        val_pred = val_model.predict(test_df[["ds"]])
+        val_pred = predict_next_hours(val_model, hours=len(test_df))
         y_true = test_df["y"].to_numpy()
-        y_hat = np.clip(val_pred["yhat"].to_numpy(), 0.0, 500.0)
+        y_hat = val_pred["yhat"].to_numpy()[: len(y_true)]
 
         eval_metrics = {
             "mae": round(float(mean_absolute_error(y_true, y_hat)), 2),
@@ -189,6 +202,9 @@ def train_forecast_model(
 def predict_next_hours(model: Prophet, hours: int = 24) -> pd.DataFrame:
     """Forecast AQI for the next N hours (clamped to 1-24 hours) with confidence intervals.
 
+    Applies an exponentially decaying level anchor from the last observed AQI so
+    the short-term forecast transitions smoothly from current conditions.
+
     Args:
         model: Trained Prophet (or fallback) model.
         hours: Forecast horizon in hours (typically 6 to 24).
@@ -199,6 +215,13 @@ def predict_next_hours(model: Prophet, hours: int = 24) -> pd.DataFrame:
     horizon = max(1, min(int(hours), 24))
     future = model.make_future_dataframe(periods=horizon, freq="h", include_history=False)
     forecast = model.predict(future)[["ds", "yhat", "yhat_lower", "yhat_upper"]].copy()
+
+    offset = float(getattr(model, "level_offset_", 0.0))
+    if offset != 0.0:
+        steps = np.arange(1, len(forecast) + 1, dtype=float)
+        decay = offset * np.exp(-steps / 12.0)
+        for col in ("yhat", "yhat_lower", "yhat_upper"):
+            forecast[col] = forecast[col].to_numpy(dtype=float) + decay
 
     for col in ("yhat", "yhat_lower", "yhat_upper"):
         forecast[col] = np.clip(np.round(forecast[col], 1), 0.0, 500.0)
